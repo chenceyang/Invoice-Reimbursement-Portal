@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 
 VERSION = "20260714_current_schema"
+WORKFLOW_VERSION = "20261218_team_review_workflow"
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
@@ -71,6 +72,15 @@ def main():
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """
             )
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS team_workflow_settings (
+                    id TINYINT NOT NULL PRIMARY KEY,
+                    settings JSON NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """)
+            if not column_exists(cursor, "invoices", "approved_amount_recorded"):
+                cursor.execute("ALTER TABLE invoices ADD COLUMN approved_amount_recorded TINYINT(1) NOT NULL DEFAULT 0")
+            cursor.execute("INSERT IGNORE INTO schema_migrations (version) VALUES (%s)", (WORKFLOW_VERSION,))
             cursor.execute("SELECT 1 FROM schema_migrations WHERE version = %s", (VERSION,))
             if cursor.fetchone():
                 print(f"Database is already current: {VERSION}")

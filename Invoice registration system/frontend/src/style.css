@@ -19,20 +19,20 @@ body{margin:0;font-family:Arial,"Microsoft YaHei",sans-serif;background:var(--bg
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:20px;box-shadow:0 6px 20px rgba(0,0,0,.04);overflow-x:auto}
 .auth-card{max-width:460px;margin:60px auto}
 h1,h2{margin-top:0}
-.section-subtitle{margin-top:28px}
 .form-grid{display:grid;grid-template-columns:1fr;gap:12px}
 .form-grid.two-col{grid-template-columns:220px 1fr}
 .form-grid label{font-weight:600;align-self:center}
 .form-grid input,.form-grid select,.form-grid textarea{width:100%;padding:12px;border:1px solid #d1d5db;border-radius:10px;background:#fff;font-size:14px}
 .form-grid textarea{resize:vertical;min-height:96px;font-family:inherit}
+.form-grid input[type="checkbox"]{width:auto}
+.table-wrap{overflow-x:auto}
 .form-grid .full{grid-column:1 / -1}
-.inline-form{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .btn{display:inline-block;padding:10px 16px;border:none;border-radius:10px;background:#eef2ff;color:#111827;text-decoration:none;cursor:pointer;font-size:14px}
 .btn.primary{background:var(--primary);color:#fff}
 .btn.danger{background:var(--danger);color:#fff}
 .btn.warning{background:var(--warning);color:#fff}
 .btn.small{padding:8px 10px;font-size:12px}
-.btn.disabled{opacity:.45;pointer-events:none}
+.btn:disabled{opacity:.45;pointer-events:none}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin-bottom:18px}
 .stat-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:18px}
 .stat-card.accent{background:#fff7ed}
@@ -54,10 +54,8 @@ h1,h2{margin-top:0}
 .badge.approved{background:#ecfdf5;color:#166534}
 .badge.rejected{background:#fef2f2;color:#991b1b}
 .badge.reimbursed{background:#eff6ff;color:#1d4ed8}
-.flash-wrap{margin-bottom:16px}.flash{background:#eff6ff;border:1px solid #bfdbfe;padding:12px;border-radius:10px;margin-bottom:8px}
-.muted{color:var(--muted)}.hint{color:var(--muted);font-size:13px}.actions-col{white-space:normal}
+.muted{color:var(--muted)}
 .invoice-file-actions{display:flex;flex-direction:row;align-items:center;gap:6px;white-space:nowrap}
-.admin-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .filter-form{display:flex;flex-direction:column;gap:16px}
 .filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
 .filter-grid label{display:block;margin-bottom:8px;font-weight:600}
@@ -75,11 +73,9 @@ h1,h2{margin-top:0}
 .invoice-detail-table th:nth-child(11),.invoice-detail-table td:nth-child(11){min-width:132px;white-space:nowrap}
 .table-summary{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
 .pagination{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.jump-form{margin:0}
 .page-input{width:72px;padding:8px;border:1px solid #d1d5db;border-radius:8px;background:#fff;font-size:13px}
 .section-title-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .section-title-row h2{margin:0}
-.settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px}
 .modal-mask{position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:20px}
 .modal-card{width:min(640px,96vw);background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.22);overflow:hidden}
 .modal-header{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
@@ -88,107 +84,7 @@ h1,h2{margin-top:0}
 .modal-body{padding:20px}
 .modal-footer{display:flex;justify-content:flex-end;gap:12px;padding:16px 20px;border-top:1px solid var(--line);background:#f9fafb}
 @media (max-width:860px){.container{padding:0 10px}.card{padding:16px}.form-grid.two-col{grid-template-columns:1fr}.table{min-width:760px;font-size:12px}.table th,.table td{padding:10px}.topbar{padding:12px 16px;flex-direction:column;gap:8px;align-items:flex-start}}
-.preview-box{margin:0 0 20px 0}.preview-title{font-weight:700;margin-bottom:10px}.preview-wrap{border:1px solid var(--line);border-radius:14px;background:#fff;padding:12px}.preview-frame{width:100%;height:760px;border:1px solid var(--line);border-radius:10px;background:#fff}.preview-image{display:block;width:100%;max-height:760px;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:#fff}.readonly{background:#f9fafb}@media (max-width:860px){.preview-frame{height:500px}}
-
-/* ===== 发票预览弹窗 ===== */
-.invoice-modal{
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-}
-
-.invoice-modal-mask{
-  position: absolute;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.55);
-}
-
-.invoice-modal-dialog{
-  position: relative;
-  width: min(1200px, 92vw);
-  height: min(90vh, 920px);
-  margin: 4vh auto 0;
-  background: #fff;
-  border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0,0,0,.25);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.invoice-modal-header{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  padding:16px 20px;
-  border-bottom:1px solid var(--line);
-  background:#fff;
-}
-
-.invoice-modal-title{
-  font-size:18px;
-  font-weight:700;
-  color:var(--text);
-}
-
-.invoice-modal-close{
-  border:none;
-  background:transparent;
-  font-size:28px;
-  line-height:1;
-  cursor:pointer;
-  color:#6b7280;
-}
-
-.invoice-modal-close:hover{
-  color:#111827;
-}
-
-.invoice-modal-body{
-  flex:1;
-  background:#f8fafc;
-  padding:12px;
-  overflow:auto;
-}
-
-.invoice-modal-frame{
-  width:100%;
-  height:100%;
-  min-height:72vh;
-  border:none;
-  background:#fff;
-  border-radius:10px;
-}
-
-.invoice-modal-image{
-  display:block;
-  max-width:100%;
-  max-height:75vh;
-  margin:0 auto;
-  background:#fff;
-  border-radius:10px;
-}
-
-@media (max-width: 768px){
-  .invoice-modal-dialog{
-    width: 96vw;
-    height: 92vh;
-    margin: 2vh auto 0;
-    border-radius: 12px;
-  }
-
-  .invoice-modal-header{
-    padding: 12px 14px;
-  }
-
-  .invoice-modal-title{
-    font-size:16px;
-  }
-
-  .invoice-modal-frame{
-    min-height: 68vh;
-  }
-}
+.readonly{background:#f9fafb}
 
 /* ===== 登记发票：上传与信息核对双栏布局 ===== */
 .invoice-create-heading{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px}

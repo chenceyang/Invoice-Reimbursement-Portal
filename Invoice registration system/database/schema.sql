@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS `invoices` (
   `file_path` VARCHAR(255) DEFAULT NULL,
   `status` ENUM('Pending','Approved','Rejected','Reimbursed') NOT NULL DEFAULT 'Pending',
   `approved_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  `approved_amount_recorded` TINYINT(1) NOT NULL DEFAULT 0,
   `finance_comment` VARCHAR(255) DEFAULT NULL,
   `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -69,6 +70,11 @@ CREATE TABLE IF NOT EXISTS `reimburse_items` (
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
   `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `team_workflow_settings` (
+  `id` TINYINT NOT NULL PRIMARY KEY,
+  `settings` JSON NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `reimbursement_logs` (

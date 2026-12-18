@@ -1,9 +1,11 @@
 import os
 from datetime import datetime
-from flask import Blueprint, flash, redirect, render_template, request, url_for, current_app, abort, send_from_directory
+from math import isfinite
+from flask import Blueprint, flash, redirect, request, url_for, current_app, abort, send_from_directory
 from ..db import get_db
-from ..utils import login_required, admin_required
+from ..utils import admin_required, frontend_response, is_api_request, json_response, login_required
 from ..excel_service import export_invoice_rows_to_excel, export_entry_rows_to_excel, export_reimbursement_logs_to_excel
+from ..workflow import approved_amount_sql, effective_approved_amount, load_settings, review_reasons
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -79,12 +81,15 @@ def ensure_admin_config_tables(cur):
 
 def parse_money(value, default=0):
     try:
-        return round(float(value or default), 2)
+        amount = float(default if value is None or value == "" else value)
     except (TypeError, ValueError):
         return None
+    return round(amount, 2) if isfinite(amount) else None
 
 
-def approve_invoice(cur, inv, approved_amount, finance_comment):
+def approve_invoice(cur, inv, approved_amount, finance_comment, policy):
+    if inv["status"] == "Reimbursed":
+        return False, "已核销的发票不能重新审核。"
     invoice_amount = float(inv["amount"] or 0)
     approved_amount = parse_money(approved_amount, invoice_amount)
     if approved_amount is None:
@@ -93,8 +98,17 @@ def approve_invoice(cur, inv, approved_amount, finance_comment):
         return False, "分配额度不能小于 0。"
     if approved_amount > invoice_amount:
         return False, "分配额度不能超过发票金额。"
+    if not finance_comment and review_reasons(inv, policy, current_app.config["UPLOAD_FOLDER"]):
+        return False, "通过有规则异常的发票时，请填写财务复核说明。"
 
-    previous_approved = float(inv.get("approved_amount") or 0)
+    cur.execute("""
+        SELECT COALESCE(SUM(amount), 0) AS reimbursed_amount
+        FROM reimbursement_logs WHERE invoice_id=%s
+    """, (inv["id"],))
+    if approved_amount < float(cur.fetchone()["reimbursed_amount"]):
+        return False, "分配额度不能低于已核销金额。"
+
+    previous_approved = float(effective_approved_amount(inv)) if inv["status"] == "Approved" else 0
     delta = approved_amount - previous_approved
     if abs(delta) > 0.00001:
         cur.execute("""
@@ -105,7 +119,7 @@ def approve_invoice(cur, inv, approved_amount, finance_comment):
 
     cur.execute("""
         UPDATE invoices
-        SET status='Approved', approved_amount=%s, finance_comment=%s
+        SET status='Approved', approved_amount=%s, approved_amount_recorded=1, finance_comment=%s
         WHERE id=%s
     """, (approved_amount, finance_comment, inv["id"]))
     return True, ""
@@ -113,7 +127,7 @@ def approve_invoice(cur, inv, approved_amount, finance_comment):
 
 def reject_invoice(cur, inv, finance_comment):
     if inv["status"] == "Approved":
-        previous_approved = float(inv.get("approved_amount") or 0)
+        previous_approved = float(effective_approved_amount(inv))
         if previous_approved > 0:
             cur.execute("""
                 UPDATE users
@@ -129,24 +143,9 @@ def reject_invoice(cur, inv, finance_comment):
     return True, ""
 
 
-def status_label(status):
-    labels = {
-        "Pending": "待审核",
-        "Approved": "待核销",
-        "Rejected": "核销未通过",
-        "Reimbursed": "已核销",
-    }
-    return labels.get(status, status or "")
-
-
 def sync_user_quota(cur, user_id):
-    cur.execute("""
-        SELECT COALESCE(SUM(
-            CASE
-                WHEN approved_amount IS NOT NULL AND approved_amount > 0 THEN approved_amount
-                ELSE amount
-            END
-        ), 0) AS total_quota
+    cur.execute(f"""
+        SELECT COALESCE(SUM({approved_amount_sql()}), 0) AS total_quota
         FROM invoices
         WHERE user_id=%s AND status IN ('Approved', 'Reimbursed')
     """, (user_id,))
@@ -183,6 +182,7 @@ def remove_uploaded_file(file_path: str):
     except Exception as e:
         print("admin remove_uploaded_file error:", e)
 
+@admin_bp.route("/api/reimburse", methods=["GET"])
 @admin_bp.route("/reimburse", methods=["GET", "POST"])
 @login_required
 @admin_required
@@ -241,14 +241,11 @@ def reimburse():
                     (user_id,),
                 )
                 cur.fetchall()
-                cur.execute("""
+                cur.execute(f"""
                     SELECT i.*,
                            COALESCE(rl.reimbursed_amount, 0) AS reimbursed_amount,
                            GREATEST(
-                               CASE
-                                   WHEN i.approved_amount IS NOT NULL AND i.approved_amount > 0 THEN i.approved_amount
-                                   ELSE i.amount
-                               END - COALESCE(rl.reimbursed_amount, 0),
+                               ({approved_amount_sql("i")}) - COALESCE(rl.reimbursed_amount, 0),
                                0
                            ) AS remaining_amount
                     FROM invoices i
@@ -321,7 +318,8 @@ def reimburse():
             user_id = inv["user_id"]
 
             if action == "approve":
-                ok, msg = approve_invoice(cur, inv, request.form.get("approved_amount", amount), finance_comment)
+                policy = load_settings(cur)["policy"]
+                ok, msg = approve_invoice(cur, inv, request.form.get("approved_amount", amount), finance_comment, policy)
                 if not ok:
                     flash(msg)
                     return redirect(url_for("admin.reimburse"))
@@ -345,9 +343,8 @@ def reimburse():
                     flash("请选择有效的核销事项。")
                     return redirect(url_for("admin.reimburse"))
 
-                try:
-                    reimburse_amount = round(float(reimburse_amount_raw), 2)
-                except ValueError:
+                reimburse_amount = parse_money(reimburse_amount_raw)
+                if reimburse_amount is None:
                     flash("核销金额格式不正确。")
                     return redirect(url_for("admin.reimburse"))
 
@@ -370,7 +367,7 @@ def reimburse():
                     WHERE invoice_id = %s
                 """, (invoice_id,))
                 reimbursed_amount = float(cur.fetchone()["reimbursed_amount"] or 0)
-                approved_amount = float(inv.get("approved_amount") or inv.get("amount") or 0)
+                approved_amount = float(effective_approved_amount(inv))
                 remaining_invoice_amount = approved_amount - reimbursed_amount
                 if reimburse_amount > remaining_invoice_amount:
                     flash("核销金额不能超过该发票剩余已分配额度。")
@@ -481,10 +478,7 @@ def reimburse():
                SUM(CASE WHEN i.status = 'Reimbursed' THEN 1 ELSE 0 END) AS reimbursed_count,
                SUM(CASE
                    WHEN i.status = 'Approved' THEN GREATEST(
-                       CASE
-                           WHEN i.approved_amount IS NOT NULL AND i.approved_amount > 0 THEN i.approved_amount
-                           ELSE i.amount
-                       END - COALESCE(rl.reimbursed_amount, 0),
+                       ({approved_amount_sql("i")}) - COALESCE(rl.reimbursed_amount, 0),
                        0
                    )
                    ELSE 0
@@ -500,10 +494,7 @@ def reimburse():
             SELECT COALESCE(SUM(
                 CASE
                     WHEN i.status = 'Approved' THEN GREATEST(
-                        CASE
-                            WHEN i.approved_amount IS NOT NULL AND i.approved_amount > 0 THEN i.approved_amount
-                            ELSE i.amount
-                        END - COALESCE(rl.reimbursed_amount, 0),
+                        ({approved_amount_sql("i")}) - COALESCE(rl.reimbursed_amount, 0),
                         0
                     )
                     ELSE 0
@@ -513,18 +504,28 @@ def reimburse():
         """, params)
         total_amount = cur.fetchone()["total_amount"] or 0
 
-    return render_template("admin/reimburse.html", items=items, keyword=keyword, invoice_type_id=invoice_type_id,
-                           invoice_types=invoice_types, reimburse_items=reimburse_items,
-                           total_amount=total_amount, page=page, total_pages=total_pages,
-                           total_quota_sum=total_quota_sum, used_quota_sum=used_quota_sum,
-                           remaining_quota_sum=remaining_quota_sum,
-                           status_label=status_label,
-                           pending_count=invoice_stats["pending_count"] or 0,
-                           approved_count=invoice_stats["approved_count"] or 0,
-                           rejected_count=invoice_stats["rejected_count"] or 0,
-                           reimbursed_count=invoice_stats["reimbursed_count"] or 0)
+    if is_api_request():
+        return json_response({
+            "items": items,
+            "keyword": keyword,
+            "invoice_type_id": invoice_type_id,
+            "invoice_types": invoice_types,
+            "reimburse_items": reimburse_items,
+            "total_amount": total_amount,
+            "page": page,
+            "total_pages": total_pages,
+            "total_quota_sum": total_quota_sum,
+            "used_quota_sum": used_quota_sum,
+            "remaining_quota_sum": remaining_quota_sum,
+            "pending_count": invoice_stats["pending_count"] or 0,
+            "approved_count": invoice_stats["approved_count"] or 0,
+            "rejected_count": invoice_stats["rejected_count"] or 0,
+            "reimbursed_count": invoice_stats["reimbursed_count"] or 0,
+        })
+    return frontend_response()
 
 
+@admin_bp.route("/api/settings/items", methods=["GET"])
 @admin_bp.route("/settings/items", methods=["GET", "POST"])
 @login_required
 @admin_required
@@ -535,6 +536,7 @@ def item_settings():
     return _item_settings(kind)
 
 
+@admin_bp.route("/api/settings/invoice-types", methods=["GET"])
 @admin_bp.route("/settings/invoice-types", methods=["GET", "POST"])
 @login_required
 @admin_required
@@ -542,6 +544,7 @@ def invoice_type_settings():
     return _item_settings("invoice_type")
 
 
+@admin_bp.route("/api/settings/reimburse-items", methods=["GET"])
 @admin_bp.route("/settings/reimburse-items", methods=["GET", "POST"])
 @login_required
 @admin_required
@@ -580,15 +583,16 @@ def _item_settings(item_kind):
             cur.execute("SELECT id, item_name, is_active FROM reimburse_items ORDER BY is_active DESC, item_name")
         items = cur.fetchall()
 
-    return render_template(
-        "admin/item_settings.html",
-        title=title,
-        item_kind=item_kind,
-        item_label=item_label,
-        list_title=list_title,
-        items=items,
-        is_invoice_type=is_invoice_type
-    )
+    if is_api_request():
+        return json_response({
+            "title": title,
+            "item_kind": item_kind,
+            "item_label": item_label,
+            "list_title": list_title,
+            "items": items,
+            "is_invoice_type": is_invoice_type,
+        })
+    return frontend_response()
 
 
 @admin_bp.route("/settings/items/toggle", methods=["POST"])
@@ -639,6 +643,7 @@ def build_consumption_log_query(keyword, invoice_type_id, start_date="", end_dat
     return sql, params
 
 
+@admin_bp.route("/api/consumption")
 @admin_bp.route("/consumption")
 @login_required
 @admin_required
@@ -681,19 +686,20 @@ def consumption_records():
         cur.execute(f"SELECT COALESCE(SUM(rl.amount), 0) AS total_amount {log_sql}", log_params)
         total_amount = cur.fetchone()["total_amount"] or 0
 
-    return render_template(
-        "admin/consumption_records.html",
-        records=records,
-        invoice_types=invoice_types,
-        keyword=keyword,
-        invoice_type_id=invoice_type_id,
-        start_date=start_date,
-        end_date=end_date,
-        total_amount=total_amount,
-        total=total,
-        page=page,
-        total_pages=total_pages,
-    )
+    if is_api_request():
+        return json_response({
+            "records": records,
+            "invoice_types": invoice_types,
+            "keyword": keyword,
+            "invoice_type_id": invoice_type_id,
+            "start_date": start_date,
+            "end_date": end_date,
+            "total_amount": total_amount,
+            "total": total,
+            "page": page,
+            "total_pages": total_pages,
+        })
+    return frontend_response()
 
 @admin_bp.route("/reimburse/export")
 @login_required
@@ -703,9 +709,9 @@ def export_reimburse_excel():
     keyword = request.args.get("keyword", "").strip()
     invoice_type_id = request.args.get("invoice_type_id", "").strip()
 
-    sql = """
+    sql = f"""
         SELECT i.*, u.name AS employee_name, u.employee_no, u.total_quota, u.used_quota,
-               it.type_name
+               it.type_name, {approved_amount_sql("i")} AS effective_approved_amount
         FROM invoices i
         JOIN users u ON i.user_id = u.id
         JOIN invoice_types it ON i.invoice_type_id = it.id
@@ -828,7 +834,7 @@ def delete_invoice(invoice_id):
                 UPDATE users
                 SET total_quota = GREATEST(total_quota - %s, 0)
                 WHERE id = %s
-            """, (inv.get("approved_amount") or 0, inv["user_id"]))
+            """, (effective_approved_amount(inv), inv["user_id"]))
         elif inv["status"] == "Reimbursed":
             cur.execute("""
                 SELECT COALESCE(SUM(amount), 0) AS reimbursed_amount
@@ -882,6 +888,7 @@ def download_invoice_file(invoice_id):
     filename = file_path.split("/")[-1]
     return send_from_directory(current_app.config["UPLOAD_FOLDER"], filename, as_attachment=True)
 
+@admin_bp.route("/api/employee/<int:user_id>", methods=["GET"])
 @admin_bp.route("/employee/<int:user_id>", methods=["GET", "POST"])
 @login_required
 @admin_required
@@ -901,10 +908,13 @@ def employee_detail(user_id):
 
         placeholders = ",".join(["%s"] * len(invoice_ids))
         with db.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (user_id,))
+            cur.fetchone()
             cur.execute(f"""
                 SELECT *
                 FROM invoices
                 WHERE user_id = %s AND id IN ({placeholders})
+                ORDER BY id FOR UPDATE
             """, [user_id] + invoice_ids)
             invoices = cur.fetchall()
 
@@ -912,6 +922,7 @@ def employee_detail(user_id):
                 flash("部分发票不存在或不属于该员工。")
                 return redirect(url_for("admin.employee_detail", user_id=user_id))
 
+            policy = load_settings(cur)["policy"] if action == "approve" else None
             for inv in invoices:
                 if inv["status"] == "Reimbursed":
                     flash("已核销的发票不能重新审核。")
@@ -919,7 +930,7 @@ def employee_detail(user_id):
 
                 if action == "approve":
                     approved_amount = request.form.get(f"approved_amount_{inv['id']}", inv["amount"])
-                    ok, msg = approve_invoice(cur, inv, approved_amount, finance_comment)
+                    ok, msg = approve_invoice(cur, inv, approved_amount, finance_comment, policy)
                 elif action == "reject":
                     ok, msg = reject_invoice(cur, inv, finance_comment)
                 else:
@@ -939,6 +950,8 @@ def employee_detail(user_id):
         cur.execute("SELECT id, employee_no, name, role, total_quota, used_quota FROM users WHERE id=%s", (user_id,))
         user = cur.fetchone()
         if not user:
+            if is_api_request():
+                return json_response({"ok": False, "message": "未找到该员工。"}, 404)
             flash("未找到该员工。")
             return redirect(url_for("admin.reimburse"))
         cur.execute("""
@@ -958,11 +971,29 @@ def employee_detail(user_id):
             ORDER BY i.id DESC
         """, (user_id,))
         invoices = cur.fetchall()
+        if is_api_request():
+            policy = load_settings(cur)["policy"]
+            upload_folder = current_app.config["UPLOAD_FOLDER"]
+            for invoice in invoices:
+                if invoice["status"] in {"Approved", "Reimbursed"}:
+                    invoice["approved_amount"] = effective_approved_amount(invoice)
+                invoice["review_reasons"] = (
+                    review_reasons(invoice, policy, upload_folder) if invoice["status"] == "Pending" else []
+                )
     total_quota = float(user["total_quota"] or 0)
     used_quota = float(user["used_quota"] or 0)
     remaining_quota = max(total_quota - used_quota, 0)
-    return render_template("admin/employee_detail.html", user=user, invoices=invoices,
-                           total_quota=total_quota, used_quota=used_quota, remaining_quota=remaining_quota,
-                           total_count=stats["total_count"] or 0, pending_count=stats["pending_count"] or 0,
-                           approved_count=stats["approved_count"] or 0, rejected_count=stats["rejected_count"] or 0,
-                           reimbursed_count=stats["reimbursed_count"] or 0)
+    if is_api_request():
+        return json_response({
+            "user": user,
+            "invoices": invoices,
+            "total_quota": total_quota,
+            "used_quota": used_quota,
+            "remaining_quota": remaining_quota,
+            "total_count": stats["total_count"] or 0,
+            "pending_count": stats["pending_count"] or 0,
+            "approved_count": stats["approved_count"] or 0,
+            "rejected_count": stats["rejected_count"] or 0,
+            "reimbursed_count": stats["reimbursed_count"] or 0,
+        })
+    return frontend_response()

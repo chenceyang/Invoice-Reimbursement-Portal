@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.pyc
+.paddle_cache/
+.paddle_home/
+.venv*/
+app/static/uploads/*
+app/static/exports/*
+frontend/node_modules/
+frontend/dist/
+!app/static/uploads/.gitkeep
+!app/static/exports/.gitkeep

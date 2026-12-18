@@ -3,9 +3,9 @@ import uuid
 import logging
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
-from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for, abort, send_from_directory
+from flask import Blueprint, current_app, flash, redirect, request, session, url_for, abort, send_from_directory
 from ..db import get_db
-from ..utils import login_required, allowed_file, safe_filename
+from ..utils import allowed_file, frontend_response, is_api_request, json_response, login_required, safe_filename
 from ..ocr_service import extract_invoice_info
 from ..excel_service import append_invoice_to_excel
 from datetime import date
@@ -188,6 +188,7 @@ def check_duplicate_invoice(cur, invoice_no, invoice_date=None, amount=None, sel
 
     return None
 
+@invoice_bp.route("/api/my")
 @invoice_bp.route("/my")
 @login_required
 def my_list():
@@ -237,16 +238,18 @@ def my_list():
         """, (session["user_id"],))
         total_amount = cur.fetchone()["total_amount"]
 
-    return render_template(
-        "invoice/my_list.html",
-        items=items,
-        total_amount=total_amount,
-        total=total,
-        page=page,
-        total_pages=total_pages
-    )
+    if is_api_request():
+        return json_response({
+            "items": items,
+            "total_amount": total_amount,
+            "total": total,
+            "page": page,
+            "total_pages": total_pages,
+        })
+    return frontend_response()
 
 
+@invoice_bp.route("/api/records")
 @invoice_bp.route("/records")
 @login_required
 def my_reimburse_records():
@@ -293,18 +296,21 @@ def my_reimburse_records():
         cur.execute(f"SELECT COALESCE(SUM(rl.amount), 0) AS total_amount {base_sql}", params)
         total_amount = cur.fetchone()["total_amount"] or 0
 
-    return render_template(
-        "invoice/reimburse_records.html",
-        records=records,
-        start_date=start_date,
-        end_date=end_date,
-        total_amount=total_amount,
-        total=total,
-        page=page,
-        total_pages=total_pages,
-    )
+    if is_api_request():
+        return json_response({
+            "records": records,
+            "start_date": start_date,
+            "end_date": end_date,
+            "total_amount": total_amount,
+            "total": total,
+            "page": page,
+            "total_pages": total_pages,
+        })
+    return frontend_response()
 
 
+@invoice_bp.route("/api/create/upload", methods=["POST"])
+@invoice_bp.route("/api/create", methods=["GET"])
 @invoice_bp.route("/create", methods=["GET", "POST"])
 @login_required
 def create():
@@ -341,11 +347,15 @@ def create():
             file = request.files.get("invoice_file")
             if not file or not file.filename:
                 flash("请先选择发票文件。")
-                return render_template("invoice/create.html", invoice_types=invoice_types, ocr=ocr_result)
+                if is_api_request():
+                    return json_response({"ok": False, "message": "请先选择发票文件。", "ocr": ocr_result}, 400)
+                return frontend_response()
 
             if not allowed_file(file.filename):
                 flash("仅支持 PDF / PNG / JPG / JPEG 文件。")
-                return render_template("invoice/create.html", invoice_types=invoice_types, ocr=ocr_result)
+                if is_api_request():
+                    return json_response({"ok": False, "message": "仅支持 PDF / PNG / JPG / JPEG 文件。", "ocr": ocr_result}, 400)
+                return frontend_response()
 
             unique_filename = build_unique_filename(file.filename)
             save_path = os.path.join(current_app.config["UPLOAD_FOLDER"], unique_filename)
@@ -394,11 +404,10 @@ def create():
                     # 删掉刚上传的重复附件，避免垃圾文件堆积
                     remove_uploaded_file(unique_filename)
                     flash("该发票已存在，不能重复上传。")
-                    return render_template("invoice/create.html", invoice_types=invoice_types, ocr={
-                        **ocr_result,
-                        "file_path": "",
-                        "pdf_filename": ""
-                    })
+                    failed_ocr = {**ocr_result, "file_path": "", "pdf_filename": ""}
+                    if is_api_request():
+                        return json_response({"ok": False, "message": "该发票已存在，不能重复上传。", "ocr": failed_ocr}, 409)
+                    return frontend_response()
 
             # ========= 上传阶段：年份校验（有开票日期时先校验） =========
             if ocr_result.get("invoice_date"):
@@ -407,13 +416,14 @@ def create():
                     # 同样删掉刚上传但不允许的附件
                     remove_uploaded_file(unique_filename)
                     flash(msg)
-                    return render_template("invoice/create.html", invoice_types=invoice_types, ocr={
-                        **ocr_result,
-                        "file_path": "",
-                        "pdf_filename": ""
-                    })
+                    failed_ocr = {**ocr_result, "file_path": "", "pdf_filename": ""}
+                    if is_api_request():
+                        return json_response({"ok": False, "message": msg, "ocr": failed_ocr}, 400)
+                    return frontend_response()
 
-            return render_template("invoice/create.html", invoice_types=invoice_types, ocr=ocr_result)
+            if is_api_request():
+                return json_response({"ok": True, "message": "发票识别完成。", "ocr": ocr_result})
+            return frontend_response()
 
         # 第二步：最终提交
         form = {
@@ -438,18 +448,18 @@ def create():
         normalized_receipt_date = normalize_invoice_date(form["receipt_date"])
         if not normalized_receipt_date:
             flash("收票日期格式不正确，请使用有效的 YYYY-MM-DD 日期。")
-            return render_template("invoice/create.html", invoice_types=invoice_types, ocr=form)
+            return frontend_response()
         form["receipt_date"] = normalized_receipt_date
 
         if any(not form[f] for f in ["invoice_no", "amount", "invoice_type_id"]):
             flash("请填写完整必填项。")
-            return render_template("invoice/create.html", invoice_types=invoice_types, ocr=form)
+            return frontend_response()
 
         # ========= 最终提交前：年份校验 =========
         ok, msg = validate_invoice_year(form["invoice_date"])
         if not ok:
             flash(msg)
-            return render_template("invoice/create.html", invoice_types=invoice_types, ocr=form)
+            return frontend_response()
 
         with db.cursor() as cur:
             # ========= 最终提交前：重复校验 =========
@@ -462,14 +472,14 @@ def create():
             )
             if dup_id:
                 flash("该发票已存在，不能重复提交。")
-                return render_template("invoice/create.html", invoice_types=invoice_types, ocr=form)
+                return frontend_response()
 
             # 只校验开票类型
             cur.execute("SELECT * FROM invoice_types WHERE id = %s AND is_active = 1", (form["invoice_type_id"],))
             inv_type = cur.fetchone()
             if not inv_type:
                 flash("开票类型不存在或不可用。")
-                return render_template("invoice/create.html", invoice_types=invoice_types, ocr=form)
+                return frontend_response()
 
             # 插入发票
             cur.execute("""
@@ -514,9 +524,12 @@ def create():
         flash("发票登记成功，已写入数据库和 Excel。")
         return redirect(url_for("invoice.my_list"))
 
-    return render_template("invoice/create.html", invoice_types=invoice_types, ocr=ocr_result)
+    if is_api_request():
+        return json_response({"invoice_types": invoice_types, "ocr": ocr_result})
+    return frontend_response()
 
 
+@invoice_bp.route("/api/<int:invoice_id>/edit", methods=["GET"])
 @invoice_bp.route("/<int:invoice_id>/edit", methods=["GET", "POST"])
 @login_required
 def edit(invoice_id):
@@ -531,10 +544,14 @@ def edit(invoice_id):
         item = cur.fetchone()
 
     if not item:
+        if is_api_request():
+            return json_response({"ok": False, "message": "未找到该发票。"}, 404)
         flash("未找到该发票。")
         return redirect(url_for("invoice.my_list"))
 
     if item["status"] not in ("Pending", "Rejected"):
+        if is_api_request():
+            return json_response({"ok": False, "message": "只有待审核或已驳回发票可以修改。"}, 409)
         flash("只有待审核或已驳回发票可以修改。")
         return redirect(url_for("invoice.my_list"))
 
@@ -559,19 +576,19 @@ def edit(invoice_id):
         normalized_receipt_date = normalize_invoice_date(form["receipt_date"])
         if not normalized_receipt_date:
             flash("收票日期格式不正确，请使用有效的 YYYY-MM-DD 日期。")
-            return render_template("invoice/edit.html", item={**item, **form}, invoice_types=invoice_types)
+            return frontend_response()
         form["receipt_date"] = normalized_receipt_date
 
         if any(not form[f] for f in ["invoice_no", "amount", "invoice_type_id"]):
             flash("请填写完整必填项。")
-            return render_template("invoice/edit.html", item={**item, **form}, invoice_types=invoice_types)
+            return frontend_response()
 
         with db.cursor() as cur:
             # 发票号去重
             ok, msg = validate_invoice_year(form["invoice_date"])
             if not ok:
                 flash(msg)
-                return render_template("invoice/edit.html", item={**item, **form}, invoice_types=invoice_types)
+                return frontend_response()
             dup_id = check_duplicate_invoice(
                 cur,
                 invoice_no=form["invoice_no"],
@@ -582,14 +599,14 @@ def edit(invoice_id):
             )
             if dup_id:
                 flash("该发票号码已存在，不能修改为重复发票号。")
-                return render_template("invoice/edit.html", item={**item, **form}, invoice_types=invoice_types)
+                return frontend_response()
 
             # 校验开票类型
             cur.execute("SELECT * FROM invoice_types WHERE id = %s AND is_active = 1", (form["invoice_type_id"],))
             inv_type = cur.fetchone()
             if not inv_type:
                 flash("开票类型不存在或不可用。")
-                return render_template("invoice/edit.html", item={**item, **form}, invoice_types=invoice_types)
+                return frontend_response()
 
             cur.execute("""
                 UPDATE invoices
@@ -628,7 +645,9 @@ def edit(invoice_id):
         flash("发票修改成功。")
         return redirect(url_for("invoice.my_list"))
 
-    return render_template("invoice/edit.html", item=item, invoice_types=invoice_types)
+    if is_api_request():
+        return json_response({"item": item, "invoice_types": invoice_types})
+    return frontend_response()
 
 
 @invoice_bp.route("/<int:invoice_id>/delete", methods=["POST"])

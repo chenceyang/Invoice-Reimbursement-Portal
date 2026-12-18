@@ -1,19 +1,15 @@
+from flask import Blueprint, request, session
 
-from flask import Blueprint, render_template, request, session
-from ...db import get_db
-from ...utils import login_required
+from ..db import get_db
+from ..utils import frontend_response, is_api_request, json_response, login_required
+from ..workflow import approved_amount_sql
 
 main_bp = Blueprint("main", __name__)
 
 
 def sync_user_quota(cur, user_id):
-    cur.execute("""
-        SELECT COALESCE(SUM(
-            CASE
-                WHEN approved_amount IS NOT NULL AND approved_amount > 0 THEN approved_amount
-                ELSE amount
-            END
-        ), 0) AS total_quota
+    cur.execute(f"""
+        SELECT COALESCE(SUM({approved_amount_sql()}), 0) AS total_quota
         FROM invoices
         WHERE user_id=%s AND status IN ('Approved', 'Reimbursed')
     """, (user_id,))
@@ -31,6 +27,8 @@ def sync_user_quota(cur, user_id):
     """, (total_quota, used_quota, user_id))
     return total_quota, used_quota
 
+
+@main_bp.route("/api/home")
 @main_bp.route("/")
 @login_required
 def home():
@@ -45,21 +43,11 @@ def home():
     with db.cursor() as cur:
         quota_total, quota_used = sync_user_quota(cur, user_id)
         db.commit()
-        cur.execute("SELECT total_quota, used_quota, name, role FROM users WHERE id=%s", (user_id,))
-        user = cur.fetchone()
         quota_remaining = max(quota_total - quota_used, 0)
 
-        cur.execute("""
-            SELECT COUNT(*) AS cnt FROM invoices WHERE user_id=%s
-        """, (user_id,))
+        cur.execute("SELECT COUNT(*) AS cnt FROM invoices WHERE user_id=%s", (user_id,))
         my_invoice_count = cur.fetchone()["cnt"]
-
-        cur.execute("""
-            SELECT COUNT(*) AS cnt
-            FROM invoices
-            WHERE user_id=%s
-        """, (user_id,))
-        recent_total = cur.fetchone()["cnt"] or 0
+        recent_total = my_invoice_count or 0
         recent_total_pages = (recent_total + page_size - 1) // page_size
 
         cur.execute("""
@@ -77,13 +65,16 @@ def home():
             cur.execute("SELECT COUNT(*) AS cnt FROM invoices WHERE status='Pending'")
             admin_pending_count = cur.fetchone()["cnt"]
 
-    return render_template("main/home.html",
-                           quota_total=quota_total,
-                           quota_used=quota_used,
-                           quota_remaining=quota_remaining,
-                           my_invoice_count=my_invoice_count,
-                           recent_invoices=recent_invoices,
-                           recent_page=recent_page,
-                           recent_total=recent_total,
-                           recent_total_pages=recent_total_pages,
-                           admin_pending_count=admin_pending_count)
+    if is_api_request():
+        return json_response({
+            "quota_total": quota_total,
+            "quota_used": quota_used,
+            "quota_remaining": quota_remaining,
+            "my_invoice_count": my_invoice_count,
+            "recent_invoices": recent_invoices,
+            "recent_page": recent_page,
+            "recent_total": recent_total,
+            "recent_total_pages": recent_total_pages,
+            "admin_pending_count": admin_pending_count,
+        })
+    return frontend_response()

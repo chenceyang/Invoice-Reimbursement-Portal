@@ -2,32 +2,10 @@ from flask import send_from_directory
 import os
 import threading
 from dotenv import load_dotenv
-from flask import Flask, session
-from .db import close_db, get_db
+from flask import Flask
+from .db import close_db
 
 load_dotenv()
-
-def format_currency(v):
-    try:
-        return f"{float(v):,.2f}"
-    except Exception:
-        return "0.00"
-
-def status_label(status):
-    labels = {
-        "Pending": "待审核",
-        "Approved": "待核销",
-        "Rejected": "核销未通过",
-        "Reimbursed": "已核销",
-    }
-    return labels.get(status, status or "")
-
-def role_label(role):
-    labels = {
-        "admin": "管理员",
-        "employee": "员工",
-    }
-    return labels.get(role, role or "")
 
 def warm_ocr_async():
     """后台加载模型，使网站先启动；终端会明确提示预热是否完成。"""
@@ -57,6 +35,7 @@ def create_app():
         UPLOAD_FOLDER=os.path.join(app.root_path, "static", "uploads"),
         EXPORT_FOLDER=os.path.join(app.root_path, "static", "exports"),
         EXCEL_EXPORT_PATH=os.path.join(app.root_path, "static", "exports", "invoice_export.xlsx"),
+        FRONTEND_URL=os.environ.get("FRONTEND_URL", "http://127.0.0.1:5173"),
         MAX_CONTENT_LENGTH=20 * 1024 * 1024,
     )
     os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
@@ -65,32 +44,17 @@ def create_app():
     from .auth.routes import auth_bp
     from .invoice.routes import invoice_bp
     from .admin.routes import admin_bp
-    from .templates.main.routes import main_bp
+    from .admin.workflow_routes import workflow_bp
+    from .main.routes import main_bp
     app.register_blueprint(auth_bp)
     app.register_blueprint(invoice_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(workflow_bp)
     app.register_blueprint(main_bp)
 
     warm_ocr_async()
 
     app.teardown_appcontext(close_db)
-
-    @app.context_processor
-    def inject_globals():
-        user = None
-        if session.get("user_id"):
-            user = {
-                "id": session.get("user_id"),
-                "employee_no": session.get("employee_no"),
-                "name": session.get("user_name"),
-                "role": session.get("role"),
-            }
-        return {
-            "current_user": user,
-            "format_currency": format_currency,
-            "status_label": status_label,
-            "role_label": role_label,
-        }
 
     @app.route("/uploads/<path:filename>")
     def uploaded_file(filename):
